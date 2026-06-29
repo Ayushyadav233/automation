@@ -1,0 +1,14 @@
+.git
+.gitignore
+node_modules
+.next
+out
+public/video-assets
+public/audio
+.env
+.env.local
+.env.production
+*.md
+CLAUDE.md
+AGENTS.md
+eslint.config.mjs
