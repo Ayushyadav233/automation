@@ -25,6 +25,7 @@ interface GalleryImage {
   url: string
   prompt: string
   categoryName: string
+  suvicharText?: string
   timestamp: string
 }
 
@@ -82,10 +83,15 @@ export default function Home() {
   // Persist events to localStorage whenever they change
   useEffect(() => {
     if (!eventsLoaded) return
-    localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(events))
+    try {
+      const trimmed = events.length > 300 ? events.slice(-300) : events
+      localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(trimmed))
+    } catch {
+      // localStorage full — silently ignore
+    }
   }, [events, eventsLoaded])
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (skipCategories = false) => {
     const [catRes, imgRes, vidRes] = await Promise.all([
       fetch('/api/categories'),
       fetch('/api/images'),
@@ -94,16 +100,16 @@ export default function Home() {
     const catData = await catRes.json()
     const imgData = await imgRes.json()
     const vidData = await vidRes.json()
-    setCategories(catData.categories)
+    if (!skipCategories) setCategories(catData.categories)
     setSession(catData.session)
-    setImages((imgData.images || []).map((img: any) => ({ url: img.url, prompt: img.prompt, categoryName: img.categoryName, timestamp: img.createdAt })))
+    setImages((imgData.images || []).map((img: any) => ({ url: img.url, prompt: img.prompt, categoryName: img.categoryName, suvicharText: img.suvicharText, timestamp: img.createdAt })))
     setVideos(vidData.videos || [])
   }, [])
 
   // Auto-poll data while generation is running
   useEffect(() => {
     if (running && !paused) {
-      pollRef.current = setInterval(() => { loadData() }, 5000)
+      pollRef.current = setInterval(() => { loadData(true) }, 5000)
     } else {
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
     }
@@ -143,7 +149,33 @@ export default function Home() {
           setEvents((prev) => [...prev, event])
 
           if (event.data?.imageUrl) {
-            setImages((prev) => [...prev, { url: event.data!.imageUrl as string, prompt: (event.data!.prompt as string) || '', categoryName: event.categoryName, timestamp: event.timestamp }])
+            setImages((prev) => [...prev, { url: event.data!.imageUrl as string, prompt: (event.data!.prompt as string) || '', categoryName: event.categoryName, suvicharText: event.data!.suvicharText as string | undefined, timestamp: event.timestamp }])
+            setCategories((prev) => prev.map((c) =>
+              c.id === event.categoryId
+                ? { ...c, currentCount: c.currentCount + 1, imagesGenerated: c.imagesGenerated + 1 }
+                : c
+            ))
+          }
+          if (event.type === 'log' && event.categoryId && !event.data?.imageUrl) {
+            setCategories((prev) => prev.map((c) =>
+              c.id === event.categoryId && c.status === 'pending'
+                ? { ...c, status: 'generating' }
+                : c
+            ))
+          }
+          if (event.type === 'complete' && event.categoryId) {
+            setCategories((prev) => prev.map((c) =>
+              c.id === event.categoryId
+                ? { ...c, status: 'completed' }
+                : c
+            ))
+          }
+          if (event.type === 'error' && event.categoryId && event.categoryId !== '_session') {
+            setCategories((prev) => prev.map((c) =>
+              c.id === event.categoryId
+                ? { ...c, status: 'error', error: event.message }
+                : c
+            ))
           }
           if (event.data?.videoUrl) {
             loadData()
@@ -166,8 +198,13 @@ export default function Home() {
             }
           }
           if (event.type === 'progress' && event.data) {
-            const payload = event.data as { categories?: Category[] }
+            const payload = event.data as { categories?: Category[]; category?: Category }
             if (payload.categories) setCategories(payload.categories)
+            if (payload.category) {
+              setCategories((prev) => prev.map((c) =>
+                c.id === payload.category!.id ? payload.category! : c
+              ))
+            }
           }
           if (event.type === 'complete' && event.categoryId === '_session') setRunning(false)
         } catch { /* skip */ }
@@ -264,7 +301,10 @@ export default function Home() {
     loadData()
   }, [categories, loadData])
 
-  const handleDelete = useCallback(async (id: string) => { await fetch(`/api/categories/${id}`, { method: 'DELETE' }); loadData() }, [loadData])
+  const handleDelete = useCallback(async (id: string) => {
+    setCategories((prev) => prev.filter((c) => c.id !== id))
+    fetch(`/api/categories/${id}`, { method: 'DELETE' }).then(() => loadData()).catch(() => loadData())
+  }, [loadData])
   const handleClear = useCallback(async () => { await fetch('/api/categories', { method: 'DELETE' }); loadData() }, [loadData])
   const handleUploadComplete = useCallback(() => { loadData() }, [loadData])
   const handleModeChange = useCallback((newMode: GenerationMode) => { setMode(newMode); setEvents([]) }, [])
@@ -399,7 +439,7 @@ export default function Home() {
           {/* Image Gallery */}
           <div className="space-y-2">
             <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider block">Image Asset Library</span>
-            <ImageGallery images={images} generating={running && !paused} onCancel={handleCancel} />
+            <ImageGallery images={images} generating={running && !paused} onCancel={handleCancel} onRefresh={() => loadData()} />
           </div>
         </main>
       )}

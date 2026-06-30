@@ -29,7 +29,7 @@ export interface CategoryUpload {
   description: string
 }
 
-export type AgentType = 'reasoning' | 'counting' | 'image' | 'editor' | 'video' | 'tts'
+export type AgentType = 'reasoning' | 'counting' | 'image' | 'editor' | 'video' | 'tts' | 'suvichar'
 
 export interface AgentEvent {
   type: 'log' | 'progress' | 'complete' | 'error'

@@ -23,10 +23,14 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# Install fonts for Devanagari (Hindi) text rendering in sharp
+RUN apk add --no-cache fontconfig font-noto font-noto-devanagari
+
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
 COPY --from=builder /app/public ./public
+RUN mkdir -p /app/public/generated && chown -R nextjs:nodejs /app/public/generated
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 

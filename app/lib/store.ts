@@ -9,6 +9,7 @@ interface SavedImage {
   categoryName: string
   url: string
   prompt: string
+  suvicharText?: string
   createdAt: string
 }
 
@@ -91,7 +92,7 @@ export async function deleteAllCategories(): Promise<void> {
   }, { label: 'store.deleteAllCategories', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })
 }
 
-export async function saveImage(data: { categoryId: string; categoryName: string; url: string; prompt: string }): Promise<SavedImage> {
+export async function saveImage(data: { categoryId: string; categoryName: string; url: string; prompt: string; suvicharText?: string }): Promise<SavedImage> {
   return withRetry(async () => {
     await connectDB()
     const doc = await ImageModel.create({
@@ -99,6 +100,7 @@ export async function saveImage(data: { categoryId: string; categoryName: string
       categoryName: data.categoryName,
       url: data.url,
       prompt: data.prompt,
+      suvicharText: data.suvicharText,
       createdAt: new Date(),
     })
     return {
@@ -107,9 +109,18 @@ export async function saveImage(data: { categoryId: string; categoryName: string
       categoryName: doc.categoryName,
       url: doc.url,
       prompt: doc.prompt,
+      suvicharText: doc.suvicharText,
       createdAt: doc.createdAt.toISOString(),
     }
   }, { label: 'store.saveImage', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })
+}
+
+export async function updateImageUrl(id: string, url: string): Promise<boolean> {
+  return withRetry(async () => {
+    await connectDB()
+    const res = await ImageModel.findByIdAndUpdate(id, { url }, { new: true })
+    return !!res
+  }, { label: 'store.updateImageUrl', baseDelay: 500, maxDelay: 10000, maxRetries: 3 })
 }
 
 export async function getImages(limit = 100): Promise<SavedImage[]> {
@@ -122,6 +133,7 @@ export async function getImages(limit = 100): Promise<SavedImage[]> {
       categoryName: doc.categoryName,
       url: doc.url,
       prompt: doc.prompt,
+      suvicharText: doc.suvicharText,
       createdAt: doc.createdAt.toISOString(),
     }))
   }, { label: 'store.getImages', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })

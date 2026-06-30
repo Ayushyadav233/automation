@@ -6,6 +6,7 @@ interface GalleryImage {
   url: string
   prompt: string
   categoryName: string
+  suvicharText?: string
   timestamp: string
 }
 
@@ -13,6 +14,7 @@ interface Props {
   images: GalleryImage[]
   generating?: boolean
   onCancel?: () => void
+  onRefresh?: () => void
 }
 
 function ImageThumb({ img, onClick }: { img: GalleryImage; onClick: () => void }) {
@@ -46,7 +48,11 @@ function ImageThumb({ img, onClick }: { img: GalleryImage; onClick: () => void }
       />
       <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/20 to-transparent p-3 flex flex-col justify-end opacity-0 group-hover:opacity-100 transition-opacity duration-300">
         <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-0.5">{img.categoryName}</p>
-        <p className="text-xs text-zinc-300 truncate font-sans">{img.prompt}</p>
+        {img.suvicharText ? (
+          <p className="text-xs text-zinc-300 truncate font-sans" dir="rtl">{img.suvicharText}</p>
+        ) : (
+          <p className="text-xs text-zinc-300 truncate font-sans">{img.prompt}</p>
+        )}
         <p className="text-[9px] text-zinc-500 mt-1">{new Date(img.timestamp).toLocaleString()}</p>
       </div>
     </button>
@@ -55,11 +61,12 @@ function ImageThumb({ img, onClick }: { img: GalleryImage; onClick: () => void }
 
 const ITEMS_PER_PAGE = 30
 
-export function ImageGallery({ images, generating, onCancel }: Props) {
+export function ImageGallery({ images, generating, onCancel, onRefresh }: Props) {
   const [selected, setSelected] = useState<GalleryImage | null>(null)
   const [copied, setCopied] = useState(false)
   const [activeFilter, setActiveFilter] = useState<string>('all')
   const [page, setPage] = useState(1)
+  const [refreshing, setRefreshing] = useState(false)
 
   const categories = useMemo(() => {
     const list = new Set(images.map((img) => img.categoryName))
@@ -91,7 +98,19 @@ export function ImageGallery({ images, generating, onCancel }: Props) {
             </svg>
           </div>
           <h3 className="text-zinc-200 text-sm font-semibold mb-1">No Generated Images</h3>
-          <p className="text-zinc-500 text-xs">Run the automation sequence to see generated visual outputs here.</p>
+          <p className="text-zinc-500 text-xs mb-4">Run the automation sequence to see generated visual outputs here.</p>
+          {onRefresh && (
+            <button
+              onClick={async () => { setRefreshing(true); try { await onRefresh() } catch {}; setRefreshing(false) }}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer text-xs"
+            >
+              <svg className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              Refresh
+            </button>
+          )}
         </div>
       </div>
     )
@@ -122,6 +141,18 @@ export function ImageGallery({ images, generating, onCancel }: Props) {
           <span className="bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs px-2.5 py-0.5 rounded-full font-medium">
             {images.length} Outputs
           </span>
+          {onRefresh && (
+            <button
+              onClick={async () => { setRefreshing(true); try { await onRefresh() } catch {}; setRefreshing(false) }}
+              disabled={refreshing}
+              className="ml-2 p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+              title="Refresh library"
+            >
+              <svg className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
+          )}
         </div>
 
         {/* Category Filters */}
@@ -200,6 +231,15 @@ export function ImageGallery({ images, generating, onCancel }: Props) {
                     {selected.categoryName}
                   </span>
                 </div>
+
+                {selected.suvicharText && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest block">Hindi Suvichar</span>
+                    <div className="rounded-xl bg-amber-950/20 border border-amber-900/30 p-3.5 text-sm text-amber-200 font-sans leading-relaxed text-center" dir="rtl">
+                      <p>{selected.suvicharText}</p>
+                    </div>
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest block">Agent Generation Prompt</span>

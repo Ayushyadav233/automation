@@ -49,6 +49,7 @@ export interface IImage extends Document {
   categoryName: string
   url: string
   prompt: string
+  suvicharText?: string
   createdAt: Date
 }
 
@@ -57,6 +58,7 @@ const ImageSchema = new Schema<IImage>({
   categoryName: { type: String, required: true },
   url: { type: String, required: true },
   prompt: { type: String, required: true },
+  suvicharText: { type: String },
   createdAt: { type: Date, default: Date.now },
 })
 

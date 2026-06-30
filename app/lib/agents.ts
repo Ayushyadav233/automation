@@ -3,6 +3,8 @@ import { Annotation, StateGraph, START, END } from '@langchain/langgraph'
 import { generateImage } from './openrouter'
 import { updateCategory, getCategory, getSession, saveImage } from './store'
 import { withRetry, isRetryableError } from './retry'
+import { overlayTextOnImage } from './text-overlay'
+import { sanitize } from './fs-utils'
 import { AgentEvent, Category } from './types'
 
 type EventCallback = (event: AgentEvent) => void
@@ -17,6 +19,14 @@ const llm = new ChatOpenAI({
   configuration: { baseURL: OPENROUTER_BASE_URL },
   apiKey: API_KEY,
   temperature: 0.8,
+  maxTokens: 4000,
+})
+
+const creativeLLM = new ChatOpenAI({
+  model: REASONING_MODEL,
+  configuration: { baseURL: OPENROUTER_BASE_URL },
+  apiKey: API_KEY,
+  temperature: 1.3,
   maxTokens: 4000,
 })
 
@@ -43,27 +53,30 @@ const GraphState = Annotation.Root({
   currentCount: Annotation<number>(),
   needed: Annotation<number>(),
   prompts: Annotation<string[]>(),
+  suvicharTexts: Annotation<string[]>(),
   currentPromptIndex: Annotation<number>(),
   status: Annotation<string>(),
   error: Annotation<string>(),
+  batchDone: Annotation<boolean>(),
 })
 
 async function countNode(state: typeof GraphState.State) {
   const { category, targetCount } = state
-  console.log(`[Counting] 🔢 ${category.name}: current count = ${category.currentCount}`)
-  emit(emitCb, 'log', 'counting', category, `Counting agent: current count = ${category.currentCount}`)
+  const fresh = await getCategory(category.id)
+  const currentCount = fresh?.currentCount ?? category.currentCount
+  console.log(`[Counting] 🔢 ${category.name}: current count = ${currentCount}`)
+  emit(emitCb, 'log', 'counting', category, `Counting agent: current count = ${currentCount}`)
 
-  const currentCount = category.currentCount
   const needed = targetCount - currentCount
 
   if (needed <= 0) {
     console.log(`[${category.name}] ✅ Target already reached (${currentCount}/${targetCount}), skipping`)
     emit(emitCb, 'complete', 'counting', category, 'Target already reached, skipping')
     await updateCategory(category.id, { status: 'completed' })
-    return { currentCount, needed, status: 'completed' }
+    return { currentCount, needed, status: 'completed', batchDone: false }
   }
 
-  return { currentCount, needed, status: 'reasoning' }
+  return { currentCount, needed, status: 'reasoning', batchDone: false }
 }
 
 async function reasonNode(state: typeof GraphState.State) {
@@ -71,19 +84,26 @@ async function reasonNode(state: typeof GraphState.State) {
   console.log(`[Reasoning] 🧠 Analyzing category "${category.name}": target=${targetCount}, current=${currentCount}`)
   emit(emitCb, 'log', 'reasoning', category, 'Reasoning agent: analyzing category...')
 
+  const catLower = category.name.toLowerCase()
+  const isSuvicharCategory = catLower.includes('suvichar')
+  const is2DCategory = !isSuvicharCategory && (catLower.includes('anime') || catLower.includes('2d'))
+
+  const needed = Math.max(1, targetCount - currentCount)
+
+  if (isSuvicharCategory) {
+    return await suvicharReasonNode(category, needed, emitCb)
+  }
+
   const systemPrompt = `You are a creative prompt engineer specializing in image generation prompts.
 Return ONLY a valid JSON array of strings. No markdown, no code fences.`
-
-  const catLower = category.name.toLowerCase()
-  const is2DCategory = catLower.includes('anime') || catLower.includes('2d')
 
   let userPrompt = `Category: "${category.name}"
 Description: "${category.description}"
 Current images: ${currentCount}
 Target images: ${targetCount}
-Images needed: ${targetCount - currentCount}
+Images needed: ${needed}
 
-Generate exactly ${Math.max(1, targetCount - currentCount)} diverse, detailed image prompts for this category.
+Generate exactly ${needed} diverse, detailed image prompts for this category.
 Each prompt should be detailed (50-100 words), describing a unique scene, style, or concept within the category.`
 
   if (is2DCategory) {
@@ -115,7 +135,116 @@ Each prompt should be detailed (50-100 words), describing a unique scene, style,
     emit(emitCb, 'log', 'reasoning', category, `Prompt ${i + 1}: ${prompts[i].slice(0, 120)}...`, { prompt: prompts[i], index: i + 1 })
   }
 
-  return { prompts, currentPromptIndex: 0, status: 'generating' }
+  return { prompts, suvicharTexts: [], currentPromptIndex: 0, status: 'generating' }
+}
+
+const SUVICHAR_TOPICS = [
+  'जीवन और सफलता', 'शिक्षा और ज्ञान', 'प्रेम और करुणा', 'साहस और धैर्य',
+  'समय और परिश्रम', 'सत्य और ईमानदारी', 'मित्रता और संबंध', 'स्वास्थ्य और खुशी',
+  'सपने और लक्ष्य', 'कर्म और भाग्य', 'विनम्रता और क्षमा', 'आत्मविश्वास और दृढ़ता',
+  'परिवार और समाज', 'प्रकृति और पर्यावरण', 'धैर्य और संतोष', 'नवाचार और रचनात्मकता',
+]
+
+async function suvicharReasonNode(
+  category: Category,
+  needed: number,
+  cb: EventCallback,
+) {
+  emit(cb, 'log', 'suvichar', category, 'Hindi Suvichar category detected — generating suvichar quotes...')
+
+  const batchSize = Math.min(needed, 10)
+  const topicPool = SUVICHAR_TOPICS.slice(0, batchSize)
+  const topicAssignments = topicPool.map((t, i) => `Suvichar ${i + 1} topic: ${t}`).join('\n')
+
+  const suvicharSystemPrompt = `You are an expert Hindi suvichar (quote) writer. You write fresh, original, diverse, and deeply meaningful Hindi sayings.
+
+Rules:
+- Each suvichar MUST be on a DIFFERENT assigned topic
+- Use creative metaphors, imagery, and cultural references
+- Avoid clichés and overused sayings
+- Each should feel unique in tone — some uplifting, some reflective, some philosophical
+- Write in natural, flowing Hindi (Devanagari script)
+- Return ONLY a valid JSON array of strings. No markdown, no code fences.`
+
+  const suvicharUserPrompt = `Generate exactly ${batchSize} Hindi suvichar (सुविचार) quotes.
+
+Category description: "${category.description}"
+
+Topic assignments (each suvichar MUST use its assigned topic):
+${topicAssignments}
+
+Each suvichar: 10-20 words, inspiring, original, diverse in tone and style.
+Current images count in category: ${category.currentCount}
+
+Return ONLY a JSON array of strings. Example: ["पहला सुविचार", "दूसरा सुविचार"]`
+
+  const suvicharResponse = await withRetry(() => creativeLLM.invoke([
+    { role: 'system', content: suvicharSystemPrompt },
+    { role: 'user', content: suvicharUserPrompt },
+  ]), { label: 'suvicharReasonNode.llm', baseDelay: 2000, maxDelay: 60000, maxRetries: 10 })
+
+  const suvicharText = typeof suvicharResponse.content === 'string' ? suvicharResponse.content : JSON.stringify(suvicharResponse.content)
+
+  let suvicharTexts: string[] = []
+  try {
+    const cleaned = suvicharText.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim()
+    suvicharTexts = JSON.parse(cleaned)
+    if (!Array.isArray(suvicharTexts)) throw new Error('Not an array')
+  } catch {
+    emit(cb, 'error', 'suvichar', category, 'Failed to parse suvichar quotes', { raw: suvicharText })
+    throw new Error('Suvichar agent: failed to parse quotes')
+  }
+
+  emit(cb, 'log', 'suvichar', category, `Generated ${suvicharTexts.length} Hindi suvichar quotes`)
+  for (let i = 0; i < suvicharTexts.length; i++) {
+    emit(cb, 'log', 'suvichar', category, `Suvichar ${i + 1}: ${suvicharTexts[i]}`,
+      { suvicharText: suvicharTexts[i], index: i + 1 })
+  }
+
+  const bgSystemPrompt = `You are a creative prompt engineer for a FLUX image generation model.
+Return ONLY a valid JSON array of strings. No markdown, no code fences.`
+
+  const bgUserPrompt = `Generate exactly ${suvicharTexts.length} background image prompts.
+Each prompt pairs with a specific Hindi suvichar quote below — match the visual mood to the quote's theme.
+
+Suvichar quotes (in order):
+${suvicharTexts.map((s, i) => `${i + 1}. "${s}"`).join('\n')}
+
+Requirements for each prompt:
+- 30-50 words, detailed, describing a UNIQUE visual scene
+- Follow the mood of its paired suvichar (joyful, serene, spiritual, energetic, etc.)
+- Use diverse art styles — watercolor, oil painting, digital art, photograph, vector art, mandala art, ink wash, etc.
+- Vary color palettes — warm golds, cool blues, lush greens, sunset oranges, monochrome, pastels
+- Ensure the bottom third of the image has a clear, uncluttered area for text overlay (soft gradient, open sky, water, blurred foreground, solid color backdrop)
+- NO text in the image — purely visual backgrounds
+- EVERY prompt must be visually DISTINCT from the others — different scene, style, colors, composition
+
+Return ONLY a JSON array of strings. Example: ["prompt 1", "prompt 2"]`
+
+  const bgResponse = await withRetry(() => creativeLLM.invoke([
+    { role: 'system', content: bgSystemPrompt },
+    { role: 'user', content: bgUserPrompt },
+  ]), { label: 'suvicharBgPrompt.llm', baseDelay: 2000, maxDelay: 60000, maxRetries: 10 })
+
+  const bgText = typeof bgResponse.content === 'string' ? bgResponse.content : JSON.stringify(bgResponse.content)
+
+  let prompts: string[] = []
+  try {
+    const cleaned = bgText.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim()
+    prompts = JSON.parse(cleaned)
+    if (!Array.isArray(prompts)) throw new Error('Not an array')
+  } catch {
+    emit(cb, 'error', 'suvichar', category, 'Failed to parse background prompts', { raw: bgText })
+    throw new Error('Suvichar agent: failed to parse background prompts')
+  }
+
+  console.log(`[${category.name}] 🖼️ Background prompts generated: ${prompts.length}`)
+  for (let i = 0; i < prompts.length; i++) {
+    emit(cb, 'log', 'suvichar', category, `Background ${i + 1}: ${prompts[i].slice(0, 120)}...`,
+      { prompt: prompts[i], index: i + 1 })
+  }
+
+  return { prompts, suvicharTexts, currentPromptIndex: 0, status: 'generating', batchDone: false }
 }
 
 // Detect if an error is a content-moderation rejection from the image API
@@ -152,8 +281,9 @@ Rewrite this prompt to avoid these issues while preserving the artistic style an
 }
 
 async function generateNode(state: typeof GraphState.State) {
-  const { category, prompts, currentPromptIndex, targetCount } = state
+  const { category, prompts, suvicharTexts, currentPromptIndex, targetCount } = state
   const prompt = prompts[currentPromptIndex]
+  const suvicharText = suvicharTexts?.[currentPromptIndex]
 
   const session = await getSession()
   if (session.status === 'paused') {
@@ -234,29 +364,74 @@ async function generateNode(state: typeof GraphState.State) {
   }
   // ─────────────────────────────────────────────────────────────────────────
 
-  await Promise.all([
-    updateCategory(category.id, {
-      currentCount: fresh.currentCount + 1,
-      imagesGenerated: fresh.imagesGenerated + 1,
-      promptsGenerated: currentPromptIndex + 1,
-    }),
-    saveImage({
+  if (suvicharText) {
+    emit(emitCb, 'log', 'suvichar', category, `Overlaying suvichar text on image...`)
+
+    const slug = sanitize(category.name)
+
+    const uniqueId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const overlayPromise = overlayTextOnImage(imageUrl, suvicharText, slug, uniqueId)
+
+    const saved = await saveImage({
       categoryId: category.id,
       categoryName: category.name,
       url: imageUrl,
       prompt,
-    }),
-  ])
+      suvicharText,
+    })
 
-  console.log(`[ImageGen] ✅ Image created for "${category.name}": total now ${fresh.currentCount + 1}`)
-  emit(emitCb, 'progress', 'image', category, 'Image generated', { imageUrl, prompt })
+    await updateCategory(category.id, {
+      currentCount: fresh.currentCount + 1,
+      imagesGenerated: fresh.imagesGenerated + 1,
+      promptsGenerated: currentPromptIndex + 1,
+    })
 
-  return { currentPromptIndex: currentPromptIndex + 1 }
+    console.log(`[ImageGen] ✅ Image created for "${category.name}": total now ${fresh.currentCount + 1}`)
+    emit(emitCb, 'progress', 'image', category, 'Image generated', { imageUrl, prompt, suvicharText })
+
+    try {
+      const result = await overlayPromise
+      if (result?.publicUrl) {
+        emit(emitCb, 'log', 'suvichar', category, `Suvichar text overlaid successfully`, { suvicharText, finalUrl: result.publicUrl })
+        const { updateImageUrl } = await import('./store')
+        await updateImageUrl(saved.id, result.publicUrl).catch(() => {})
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown error'
+      console.error(`[${category.name}] ❌ Text overlay failed: ${msg}`)
+      emit(emitCb, 'error', 'suvichar', category, `Text overlay finalization failed: ${msg}`)
+    }
+  } else {
+    await Promise.all([
+      updateCategory(category.id, {
+        currentCount: fresh.currentCount + 1,
+        imagesGenerated: fresh.imagesGenerated + 1,
+        promptsGenerated: currentPromptIndex + 1,
+      }),
+      saveImage({
+        categoryId: category.id,
+        categoryName: category.name,
+        url: imageUrl,
+        prompt,
+      }),
+    ])
+
+    console.log(`[ImageGen] ✅ Image created for "${category.name}": total now ${fresh.currentCount + 1}`)
+    emit(emitCb, 'progress', 'image', category, 'Image generated', { imageUrl, prompt })
+  }
+
+  const isLastPrompt = currentPromptIndex + 1 >= prompts.length
+  const moreImagesNeeded = suvicharTexts && suvicharTexts.length > 0 && isLastPrompt
+
+  return { currentPromptIndex: currentPromptIndex + 1, batchDone: moreImagesNeeded }
 }
 
 function router(state: typeof GraphState.State): string {
   if (state.status === 'completed' || state.status === 'paused' || state.status === 'error') {
     return 'done'
+  }
+  if (state.batchDone) {
+    return 'more'
   }
   if (state.currentPromptIndex < state.prompts.length) {
     return 'next'
@@ -278,6 +453,7 @@ const agentApp = new StateGraph(GraphState)
   .addEdge('reason', 'generate')
   .addConditionalEdges('generate', router, {
     next: 'generate',
+    more: 'count',
     done: END,
   })
   .compile()
@@ -291,6 +467,10 @@ export async function processCategory(
   const label = `[${category.name}]`
   console.log(`${label} 🚀 Starting processing. Target: ${targetCount}, Current: ${category.currentCount}`)
   await updateCategory(category.id, { status: 'generating', error: undefined })
+  const startingCat = await getCategory(category.id)
+  if (startingCat) {
+    emit(emitCb, 'progress', 'reasoning', startingCat, 'Processing started', { category: startingCat })
+  }
 
   try {
     const result = await agentApp.invoke({
@@ -299,9 +479,11 @@ export async function processCategory(
       currentCount: category.currentCount,
       needed: 0,
       prompts: [],
+      suvicharTexts: [],
       currentPromptIndex: 0,
       status: 'counting',
       error: '',
+      batchDone: false,
     }, { recursionLimit: 100 })
 
     if (result.status === 'error') {
@@ -313,12 +495,20 @@ export async function processCategory(
 
     if (result.status !== 'paused') {
       await updateCategory(category.id, { status: 'completed' })
+      const doneCat = await getCategory(category.id)
+      if (doneCat) {
+        emit(emitCb, 'progress', 'reasoning', doneCat, 'Processing complete', { category: doneCat })
+      }
       emit(emitCb, 'complete', 'reasoning', category, 'Category processing complete')
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`${label} ❌ Error: ${msg}`)
     await updateCategory(category.id, { status: 'error', error: msg })
+    const errCat = await getCategory(category.id)
+    if (errCat) {
+      emit(emitCb, 'progress', 'reasoning', errCat, 'Processing error', { category: errCat })
+    }
     emit(emitCb, 'error', 'reasoning', category, msg)
   }
 }
