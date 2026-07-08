@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { withRetry } from '@/app/lib/retry'
 
-const API_KEY = process.env.OPENROUTER_API_KEY || ''
+const API_KEY = process.env.LLM_API_KEY || ''
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
@@ -11,8 +11,8 @@ export async function GET(request: NextRequest) {
     return new Response('Missing url parameter', { status: 400 })
   }
 
-  if (!url.startsWith('https://openrouter.ai/')) {
-    return new Response('Only OpenRouter URLs may be proxied', { status: 403 })
+  if (!url.startsWith('https://')) {
+    return new Response('Only HTTPS URLs may be proxied', { status: 403 })
   }
 
   try {

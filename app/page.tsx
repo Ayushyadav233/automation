@@ -93,16 +93,16 @@ export default function Home() {
 
   const loadData = useCallback(async (skipCategories = false) => {
     const [catRes, imgRes, vidRes] = await Promise.all([
-      fetch('/api/categories'),
-      fetch('/api/images'),
-      fetch('/api/videos'),
+      fetch('/api/categories').catch(() => null),
+      fetch('/api/images').catch(() => null),
+      fetch('/api/videos').catch(() => null),
     ])
-    const catData = await catRes.json()
-    const imgData = await imgRes.json()
-    const vidData = await vidRes.json()
-    if (!skipCategories) setCategories(catData.categories)
-    setSession(catData.session)
-    setImages((imgData.images || []).map((img: any) => ({ url: img.url, prompt: img.prompt, categoryName: img.categoryName, suvicharText: img.suvicharText, timestamp: img.createdAt })))
+    const catData = catRes ? await catRes.json().catch(() => ({ categories: [], session: null })) : { categories: [], session: null }
+    const imgData = imgRes ? await imgRes.json().catch(() => ({ images: [] })) : { images: [] }
+    const vidData = vidRes ? await vidRes.json().catch(() => ({ videos: [] })) : { videos: [] }
+    if (!skipCategories) setCategories(catData.categories || [])
+    setSession(catData.session || null)
+    setImages((imgData.images || []).map((img: any) => ({ id: img.id, url: img.url, prompt: img.prompt, categoryName: img.categoryName, suvicharText: img.suvicharText, timestamp: img.createdAt })))
     setVideos(vidData.videos || [])
   }, [])
 
@@ -118,15 +118,16 @@ export default function Home() {
 
   useEffect(() => {
     loadData().then(() => {
-      // Check session status and any 'generating' categories after initial load
       fetch('/api/categories').then(async (r) => {
-        const data = await r.json()
-        const cats: Category[] = data.categories || []
-        const sessionData = data.session as SessionData | null
-        const isGen = cats.some((c) => c.status === 'generating' || c.videoStatus === 'generating')
-        if (isGen || sessionData?.status === 'running') setRunning(true)
-        if (sessionData?.status === 'paused') { setRunning(true); setPaused(true) }
-      })
+        try {
+          const data = await r.json()
+          const cats: Category[] = data.categories || []
+          const sessionData = data.session as SessionData | null
+          const isGen = cats.some((c) => c.status === 'generating' || c.videoStatus === 'generating')
+          if (isGen || sessionData?.status === 'running') setRunning(true)
+          if (sessionData?.status === 'paused') { setRunning(true); setPaused(true) }
+        } catch {}
+      }).catch(() => {})
     })
   }, [loadData])
 
@@ -136,20 +137,21 @@ export default function Home() {
     const decoder = new TextDecoder()
     let buffer = ''
 
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n\n')
-      buffer = lines.pop() || ''
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        try {
-          const event = JSON.parse(line.slice(6)) as AgentEvent
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const event = JSON.parse(line.slice(6)) as AgentEvent
           setEvents((prev) => [...prev, event])
 
           if (event.data?.imageUrl) {
-            setImages((prev) => [...prev, { url: event.data!.imageUrl as string, prompt: (event.data!.prompt as string) || '', categoryName: event.categoryName, suvicharText: event.data!.suvicharText as string | undefined, timestamp: event.timestamp }])
+            setImages((prev) => [...prev, { id: event.data!.id as string, url: event.data!.imageUrl as string, prompt: (event.data!.prompt as string) || '', categoryName: event.categoryName, suvicharText: event.data!.suvicharText as string | undefined, timestamp: event.timestamp }])
             setCategories((prev) => prev.map((c) =>
               c.id === event.categoryId
                 ? { ...c, currentCount: c.currentCount + 1, imagesGenerated: c.imagesGenerated + 1 }
@@ -210,6 +212,7 @@ export default function Home() {
         } catch { /* skip */ }
       }
     }
+  } catch { /* ignore abort errors on cancel */ }
   }, [loadData])
 
   const startGeneration = useCallback(async (payload: Record<string, unknown>) => {
@@ -221,9 +224,15 @@ export default function Home() {
     abortRef.current = controller
     lastCompletedCategoryRef.current = null
     const res = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: controller.signal })
-    await readSSE(res)
+    try {
+      await readSSE(res)
+    } catch { /* ignore abort on cancel */ }
     setRunning(false)
-    await loadData()
+    try {
+      await loadData()
+    } catch (e) {
+      console.error('Failed to reload data after generation:', e)
+    }
   }, [readSSE, loadData, running])
 
   const handleStart = useCallback(async (targetCount: number, videoLength: number, audioMode?: 'dialogue' | 'music') => {
@@ -240,8 +249,10 @@ export default function Home() {
     autoStitchRef.current = false
     await loadData()
     if (running) return
-    const catRes = await fetch('/api/categories')
-    const catData = await catRes.json()
+    const catRes = await fetch('/api/categories').catch(() => null)
+    if (!catRes) return
+    const catData = await catRes.json().catch(() => null)
+    if (!catData) return
     const cats: Category[] = catData.categories || []
     const pending = cats.filter((c) => c.videoStatus === 'pending')
     if (pending.length > 0) {

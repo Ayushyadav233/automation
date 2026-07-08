@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react'
 
 interface GalleryImage {
+  id?: string
   url: string
   prompt: string
   categoryName: string
@@ -40,7 +41,7 @@ function ImageThumb({ img, onClick }: { img: GalleryImage; onClick: () => void }
       className="group relative aspect-square rounded-xl overflow-hidden border border-zinc-850 bg-zinc-900/40 hover:border-indigo-500/40 hover:shadow-lg hover:shadow-indigo-500/5 transition-all duration-300 active:scale-98"
     >
       <img
-        src={img.url}
+        src={img.id ? `/api/images/${img.id}/image` : img.url}
         alt={img.prompt}
         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
         loading="lazy"
@@ -216,7 +217,7 @@ export function ImageGallery({ images, generating, onCancel, onRefresh }: Props)
             {/* Image display */}
             <div className="md:col-span-3 bg-zinc-900/40 flex items-center justify-center min-h-[300px] max-h-[500px]">
               <img
-                src={selected.url}
+                src={selected.id ? `/api/images/${selected.id}/image` : selected.url}
                 alt={selected.prompt}
                 className="max-h-[500px] w-full object-contain"
               />

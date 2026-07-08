@@ -10,6 +10,7 @@ interface SavedImage {
   url: string
   prompt: string
   suvicharText?: string
+  hasData: boolean
   createdAt: string
 }
 
@@ -92,7 +93,10 @@ export async function deleteAllCategories(): Promise<void> {
   }, { label: 'store.deleteAllCategories', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })
 }
 
-export async function saveImage(data: { categoryId: string; categoryName: string; url: string; prompt: string; suvicharText?: string }): Promise<SavedImage> {
+export async function saveImage(data: {
+  categoryId: string; categoryName: string; url: string; prompt: string;
+  suvicharText?: string; imageBuffer?: Buffer; mimeType?: string;
+}): Promise<SavedImage> {
   return withRetry(async () => {
     await connectDB()
     const doc = await ImageModel.create({
@@ -101,6 +105,8 @@ export async function saveImage(data: { categoryId: string; categoryName: string
       url: data.url,
       prompt: data.prompt,
       suvicharText: data.suvicharText,
+      data: data.imageBuffer,
+      mimeType: data.mimeType,
       createdAt: new Date(),
     })
     return {
@@ -110,9 +116,18 @@ export async function saveImage(data: { categoryId: string; categoryName: string
       url: doc.url,
       prompt: doc.prompt,
       suvicharText: doc.suvicharText,
+      hasData: !!doc.data,
       createdAt: doc.createdAt.toISOString(),
     }
   }, { label: 'store.saveImage', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })
+}
+
+export async function updateImageData(id: string, imageBuffer: Buffer, mimeType: string): Promise<boolean> {
+  return withRetry(async () => {
+    await connectDB()
+    const res = await ImageModel.findByIdAndUpdate(id, { data: imageBuffer, mimeType }, { new: true })
+    return !!res
+  }, { label: 'store.updateImageData', baseDelay: 500, maxDelay: 10000, maxRetries: 3 })
 }
 
 export async function updateImageUrl(id: string, url: string): Promise<boolean> {
@@ -123,10 +138,29 @@ export async function updateImageUrl(id: string, url: string): Promise<boolean> 
   }, { label: 'store.updateImageUrl', baseDelay: 500, maxDelay: 10000, maxRetries: 3 })
 }
 
+export async function getImageBinary(id: string): Promise<{ data: Buffer; mimeType: string } | null> {
+  return withRetry(async () => {
+    await connectDB()
+    const doc = await ImageModel.findById(id).select('data mimeType').lean<IImage | null>()
+    if (!doc || !doc.data) return null
+    let buffer: Buffer
+    if (Buffer.isBuffer(doc.data)) {
+      buffer = doc.data
+    } else if (doc.data && (doc.data as any).buffer) {
+      buffer = (doc.data as any).buffer
+    } else if (doc.data && typeof (doc.data as any).value === 'function') {
+      buffer = (doc.data as any).value()
+    } else {
+      buffer = Buffer.from(doc.data as any)
+    }
+    return { data: buffer, mimeType: doc.mimeType || 'image/jpeg' }
+  }, { label: 'store.getImageBinary', baseDelay: 500, maxDelay: 5000, maxRetries: 3 })
+}
+
 export async function getImages(limit = 100): Promise<SavedImage[]> {
   return withRetry(async () => {
     await connectDB()
-    const docs = await ImageModel.find().sort({ createdAt: -1 }).limit(limit).lean<IImage[]>()
+    const docs = await ImageModel.find().sort({ createdAt: -1 }).limit(limit).select('-data').lean<IImage[]>()
     return docs.map((doc) => ({
       id: doc._id.toString(),
       categoryId: doc.categoryId,
@@ -134,6 +168,7 @@ export async function getImages(limit = 100): Promise<SavedImage[]> {
       url: doc.url,
       prompt: doc.prompt,
       suvicharText: doc.suvicharText,
+      hasData: !!doc.data,
       createdAt: doc.createdAt.toISOString(),
     }))
   }, { label: 'store.getImages', baseDelay: 1000, maxDelay: 30000, maxRetries: 5 })

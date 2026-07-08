@@ -4,28 +4,57 @@ import { generateImage } from './openrouter'
 import { updateCategory, getCategory, getSession, saveImage } from './store'
 import { withRetry, isRetryableError } from './retry'
 import { overlayTextOnImage } from './text-overlay'
-import { sanitize } from './fs-utils'
+import { sanitize, downloadImage, ensureDir, publicPath, urlPath } from './fs-utils'
+import path from 'path'
+import fs from 'fs/promises'
 import { AgentEvent, Category } from './types'
+
+function extractJsonArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw.trim())
+    if (Array.isArray(parsed)) return parsed
+  } catch { /* fall through */ }
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/)
+  if (fenceMatch) {
+    try {
+      const parsed = JSON.parse(fenceMatch[1].trim())
+      if (Array.isArray(parsed)) return parsed
+    } catch { /* fall through */ }
+  }
+  const start = raw.indexOf('[')
+  const end = raw.lastIndexOf(']')
+  if (start !== -1 && end !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(raw.slice(start, end + 1))
+      if (Array.isArray(parsed)) return parsed
+    } catch { /* fall through */ }
+  }
+  const stringMatches = raw.match(/"([^"]+)"/g)
+  if (stringMatches && stringMatches.length > 0) {
+    return stringMatches.map(s => s.slice(1, -1))
+  }
+  throw new Error('Could not extract JSON array from response')
+}
 
 type EventCallback = (event: AgentEvent) => void
 
 const REASONING_MODEL = process.env.REASONING_MODEL || 'deepseek/deepseek-chat'
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'black-forest-labs/flux-schnell'
-const OPENROUTER_BASE_URL = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
-const API_KEY = process.env.OPENROUTER_API_KEY || ''
+const LLM_API_BASE = process.env.LLM_API_BASE || 'https://openrouter.ai/api/v1'
+const LLM_API_KEY = process.env.LLM_API_KEY || ''
 
 const llm = new ChatOpenAI({
   model: REASONING_MODEL,
-  configuration: { baseURL: OPENROUTER_BASE_URL },
-  apiKey: API_KEY,
+  configuration: { baseURL: LLM_API_BASE },
+  apiKey: LLM_API_KEY,
   temperature: 0.8,
   maxTokens: 4000,
 })
 
 const creativeLLM = new ChatOpenAI({
   model: REASONING_MODEL,
-  configuration: { baseURL: OPENROUTER_BASE_URL },
-  apiKey: API_KEY,
+  configuration: { baseURL: LLM_API_BASE },
+  apiKey: LLM_API_KEY,
   temperature: 1.3,
   maxTokens: 4000,
 })
@@ -94,7 +123,8 @@ async function reasonNode(state: typeof GraphState.State) {
     return await suvicharReasonNode(category, needed, emitCb)
   }
 
-  const systemPrompt = `You are a creative prompt engineer specializing in image generation prompts.
+  const systemPrompt = `You are a professional anime and cinematic concept artist. You write highly detailed, visually rich image generation prompts for a FLUX image model.
+Every prompt must describe a MASTERPIECE-LEVEL image — dramatic lighting, intricate details, rich colors, cinematic composition, premium quality.
 Return ONLY a valid JSON array of strings. No markdown, no code fences.`
 
   let userPrompt = `Category: "${category.name}"
@@ -103,11 +133,25 @@ Current images: ${currentCount}
 Target images: ${targetCount}
 Images needed: ${needed}
 
-Generate exactly ${needed} diverse, detailed image prompts for this category.
-Each prompt should be detailed (50-100 words), describing a unique scene, style, or concept within the category.`
+Generate exactly ${needed} PRO-level image prompts for this category.
+
+CRITICAL — STRICT CONSISTENCY RULES:
+- EVERY prompt MUST be directly and clearly about "${category.name}" — no other topic, no unrelated themes
+- ALL prompts must strictly follow the category description: "${category.description}"
+- NEVER drift to other categories, generic scenes, or unrelated subjects
+- Every prompt must be immediately recognizable as belonging to "${category.name}"
+- Maintain a CONSISTENT visual style and theme ACROSS all prompts — they should feel like they belong to the same collection
+
+Each prompt MUST be extremely detailed (80-150 words) with:
+- Dramatic lighting and shadows (volumetric lighting, rim light, moody atmosphere)
+- Rich color palette and contrast
+- Intricate textures and fine details
+- Cinematic camera angles and composition
+- Emotional atmosphere and mood
+This is NOT for children — create mature, serious, visually stunning artwork descriptions.`
 
   if (is2DCategory) {
-    userPrompt += `\n\nIMPORTANT: This is a 2D animation category. ALL prompts MUST describe 2D animated style artwork — NOT 3D, NOT photorealistic, NOT realistic. Use terms like "2D animation", "cel shading", "anime art style", "flat shading", "hand-drawn style", "illustration style". Never generate prompts that would result in 3D renders or realistic imagery.`
+    userPrompt += `\n\nIMPORTANT: This is a PURE 2D ANIME category. STRICTLY NO 3D, no photorealistic, no CGI, no realistic renders, no 3D modeling, no Blender/CGI style, no semi-realistic, no Unreal Engine style. ALL images MUST be pure 2D hand-drawn anime art style — think top-tier animation like Studio Ghibli, Makoto Shinkai films, Attack on Titan, Demon Slayer, vintage 80s-90s anime aesthetic. Use terms like "anime key visual", "cel shaded", "sakuga animation style", "anime movie quality", "intricate linework", "vibrant anime colors", "flat shading", "hand-drawn illustration", "2D animation cel". Include action scenes, intense expressions, dramatic battle poses, epic landscapes. NEVER generate childish/cute/chibi style unless the category explicitly demands it. NEVER generate 3D, photorealistic, or CGI style images.`
   }
 
   userPrompt += `\nReturn ONLY a JSON array of strings. Example: ["prompt 1", "prompt 2"]`
@@ -121,9 +165,7 @@ Each prompt should be detailed (50-100 words), describing a unique scene, style,
 
   let prompts: string[] = []
   try {
-    const cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim()
-    prompts = JSON.parse(cleaned)
-    if (!Array.isArray(prompts)) throw new Error('Not an array')
+    prompts = extractJsonArray(text)
   } catch {
     emit(emitCb, 'error', 'reasoning', category, 'Failed to parse prompts', { raw: text })
     throw new Error('Reasoning agent: failed to parse prompts')
@@ -187,9 +229,7 @@ Return ONLY a JSON array of strings. Example: ["पहला सुविचा�
 
   let suvicharTexts: string[] = []
   try {
-    const cleaned = suvicharText.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim()
-    suvicharTexts = JSON.parse(cleaned)
-    if (!Array.isArray(suvicharTexts)) throw new Error('Not an array')
+    suvicharTexts = extractJsonArray(suvicharText)
   } catch {
     emit(cb, 'error', 'suvichar', category, 'Failed to parse suvichar quotes', { raw: suvicharText })
     throw new Error('Suvichar agent: failed to parse quotes')
@@ -201,7 +241,7 @@ Return ONLY a JSON array of strings. Example: ["पहला सुविचा�
       { suvicharText: suvicharTexts[i], index: i + 1 })
   }
 
-  const bgSystemPrompt = `You are a creative prompt engineer for a FLUX image generation model.
+  const bgSystemPrompt = `You are a professional digital artist creating stunning background scenes. Each prompt must be visually rich — dramatic lighting, detailed textures, cinematic depth.
 Return ONLY a valid JSON array of strings. No markdown, no code fences.`
 
   const bgUserPrompt = `Generate exactly ${suvicharTexts.length} background image prompts.
@@ -211,7 +251,8 @@ Suvichar quotes (in order):
 ${suvicharTexts.map((s, i) => `${i + 1}. "${s}"`).join('\n')}
 
 Requirements for each prompt:
-- 30-50 words, detailed, describing a UNIQUE visual scene
+- 60-100 words, ultra-detailed, describing a cinematic UNIQUE visual scene
+- Masterpiece-level quality — dramatic lighting, rich textures, deep colors, premium composition
 - Follow the mood of its paired suvichar (joyful, serene, spiritual, energetic, etc.)
 - Use diverse art styles — watercolor, oil painting, digital art, photograph, vector art, mandala art, ink wash, etc.
 - Vary color palettes — warm golds, cool blues, lush greens, sunset oranges, monochrome, pastels
@@ -230,9 +271,7 @@ Return ONLY a JSON array of strings. Example: ["prompt 1", "prompt 2"]`
 
   let prompts: string[] = []
   try {
-    const cleaned = bgText.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim()
-    prompts = JSON.parse(cleaned)
-    if (!Array.isArray(prompts)) throw new Error('Not an array')
+    prompts = extractJsonArray(bgText)
   } catch {
     emit(cb, 'error', 'suvichar', category, 'Failed to parse background prompts', { raw: bgText })
     throw new Error('Suvichar agent: failed to parse background prompts')
@@ -364,13 +403,15 @@ async function generateNode(state: typeof GraphState.State) {
   }
   // ─────────────────────────────────────────────────────────────────────────
 
+  const localImageUrl = imageUrl.replace(/https?:\/\/[^\/]+/, 'http://127.0.0.1:8188')
+
   if (suvicharText) {
     emit(emitCb, 'log', 'suvichar', category, `Overlaying suvichar text on image...`)
 
     const slug = sanitize(category.name)
 
     const uniqueId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    const overlayPromise = overlayTextOnImage(imageUrl, suvicharText, slug, uniqueId)
+    const overlayPromise = overlayTextOnImage(localImageUrl, suvicharText, slug, uniqueId)
 
     const saved = await saveImage({
       categoryId: category.id,
@@ -387,14 +428,24 @@ async function generateNode(state: typeof GraphState.State) {
     })
 
     console.log(`[ImageGen] ✅ Image created for "${category.name}": total now ${fresh.currentCount + 1}`)
-    emit(emitCb, 'progress', 'image', category, 'Image generated', { imageUrl, prompt, suvicharText })
+    emit(emitCb, 'progress', 'image', category, 'Image generated', { id: saved.id, imageUrl, prompt, suvicharText })
 
     try {
       const result = await overlayPromise
       if (result?.publicUrl) {
         emit(emitCb, 'log', 'suvichar', category, `Suvichar text overlaid successfully`, { suvicharText, finalUrl: result.publicUrl })
-        const { updateImageUrl } = await import('./store')
-        await updateImageUrl(saved.id, result.publicUrl).catch(() => {})
+        const { updateImageUrl, updateImageData } = await import('./store')
+        await Promise.all([
+          updateImageUrl(saved.id, result.publicUrl).catch(() => {}),
+          (async () => {
+            try {
+              const overlayBuffer = await fs.readFile(result.filePath)
+              const overlayExt = path.extname(result.filePath).toLowerCase()
+              const mimeMap: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
+              await updateImageData(saved.id, overlayBuffer, mimeMap[overlayExt] || 'image/jpeg')
+            } catch {}
+          })(),
+        ])
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unknown error'
@@ -402,26 +453,41 @@ async function generateNode(state: typeof GraphState.State) {
       emit(emitCb, 'error', 'suvichar', category, `Text overlay finalization failed: ${msg}`)
     }
   } else {
-    await Promise.all([
-      updateCategory(category.id, {
-        currentCount: fresh.currentCount + 1,
-        imagesGenerated: fresh.imagesGenerated + 1,
-        promptsGenerated: currentPromptIndex + 1,
-      }),
-      saveImage({
-        categoryId: category.id,
-        categoryName: category.name,
-        url: imageUrl,
-        prompt,
-      }),
-    ])
+    const slug = sanitize(category.name)
+    const uniqueId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const outputDir = publicPath(`generated/images/${slug}`)
+    await ensureDir(outputDir)
+    const tempPath = path.join(outputDir, uniqueId)
+    const downloadedPath = await downloadImage(localImageUrl, tempPath)
+    const localFilename = path.basename(downloadedPath)
+    const localUrl = urlPath(`generated/images/${slug}/${localFilename}`)
+    const imageBuffer = await fs.readFile(downloadedPath)
+    const ext = path.extname(downloadedPath).toLowerCase()
+    const mimeMap: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
+    const mimeType = mimeMap[ext] || 'image/jpeg'
+
+    const saved = await saveImage({
+      categoryId: category.id,
+      categoryName: category.name,
+      url: localUrl,
+      prompt,
+      imageBuffer,
+      mimeType,
+    })
+
+    await updateCategory(category.id, {
+      currentCount: fresh.currentCount + 1,
+      imagesGenerated: fresh.imagesGenerated + 1,
+      promptsGenerated: currentPromptIndex + 1,
+    })
 
     console.log(`[ImageGen] ✅ Image created for "${category.name}": total now ${fresh.currentCount + 1}`)
-    emit(emitCb, 'progress', 'image', category, 'Image generated', { imageUrl, prompt })
+    emit(emitCb, 'progress', 'image', category, 'Image generated', { id: saved.id, imageUrl: localUrl, prompt })
   }
 
   const isLastPrompt = currentPromptIndex + 1 >= prompts.length
-  const moreImagesNeeded = suvicharTexts && suvicharTexts.length > 0 && isLastPrompt
+  const existingCount = fresh?.currentCount ?? state.currentCount
+  const moreImagesNeeded = isLastPrompt && existingCount + 1 < targetCount
 
   return { currentPromptIndex: currentPromptIndex + 1, batchDone: moreImagesNeeded }
 }
@@ -484,7 +550,7 @@ export async function processCategory(
       status: 'counting',
       error: '',
       batchDone: false,
-    }, { recursionLimit: 100 })
+    }, { recursionLimit: 10000 })
 
     if (result.status === 'error') {
       throw new Error(result.error || 'Unknown error')

@@ -58,9 +58,9 @@ export function VideoStitcher({ video, onClose, onComplete, startMinimized = fal
   const onCompleteRef = useRef(onComplete)
   useEffect(() => { onCompleteRef.current = onComplete }, [onComplete])
 
-  // Rewrite authenticated OpenRouter URLs through our server-side proxy
+  // Rewrite external URLs through our server-side proxy
   function proxyUrl(url: string): string {
-    if (url.startsWith('https://openrouter.ai/')) {
+    if (url.startsWith('http') && !url.startsWith('/')) {
       return `/api/proxy/video?url=${encodeURIComponent(url)}`
     }
     return url

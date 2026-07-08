@@ -25,12 +25,15 @@ export function UploadForm({ onUploadComplete }: Props) {
 
     try {
       const res = await fetch('/api/categories', { method: 'POST', body: formData })
-      if (!res.ok) throw new Error('Upload failed')
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData.error || `Upload failed (${res.status})`)
+      }
       setSelectedFile(null)
       if (fileRef.current) fileRef.current.value = ''
       onUploadComplete()
     } catch (err) {
-      alert('Upload failed. Please check the file format.')
+      alert(err instanceof Error ? err.message : 'Upload failed')
     } finally {
       setUploading(false)
     }
@@ -91,7 +94,7 @@ export function UploadForm({ onUploadComplete }: Props) {
     setDragActive(false)
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0]
-      if (file.name.endsWith('.csv') || file.name.endsWith('.json')) {
+      if (file.name.endsWith('.csv') || file.name.endsWith('.json') || file.name.endsWith('.xlsx')) {
         setSelectedFile(file)
       } else {
         alert('Only CSV or JSON files are allowed.')
@@ -171,7 +174,7 @@ export function UploadForm({ onUploadComplete }: Props) {
             <input
               ref={fileRef}
               type="file"
-              accept=".csv,.json"
+              accept=".csv,.json,.xlsx"
               onChange={(e) => {
                 if (e.target.files && e.target.files[0]) {
                   setSelectedFile(e.target.files[0])
@@ -275,7 +278,7 @@ export function UploadForm({ onUploadComplete }: Props) {
         <svg className="w-3.5 h-3.5 text-indigo-500/60 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
-        <span>Supports <code>.csv</code> (column header <code>name,description</code>) and <code>.json</code> array structure.</span>
+        <span>Supports <code>.csv</code>, <code>.xlsx</code> (column header <code>name,description</code>) and <code>.json</code> array.</span>
       </div>
     </div>
   )

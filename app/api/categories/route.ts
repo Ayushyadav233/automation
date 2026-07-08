@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { getCategories, createCategories, deleteAllCategories, getSession } from '@/app/lib/store'
 import { CategoryUpload } from '@/app/lib/types'
+import * as XLSX from 'xlsx'
 
 export async function GET() {
   const [categories, session] = await Promise.all([getCategories(), getSession()])
@@ -20,13 +21,14 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: 'No file provided' }, { status: 400 })
     }
 
-    const text = await file.text()
     const fileName = file.name.toLowerCase()
 
     if (fileName.endsWith('.json')) {
+      const text = await file.text()
       const raw = JSON.parse(text)
       uploaded = Array.isArray(raw) ? raw : [raw]
     } else if (fileName.endsWith('.csv')) {
+      const text = await file.text()
       const lines = text.split('\n').filter(Boolean)
       const headers = lines[0].split(',').map(h => h.trim().toLowerCase())
       const nameIdx = headers.indexOf('name')
@@ -40,8 +42,25 @@ export async function POST(request: NextRequest) {
         const cols = lines[i].split(',').map(c => c.trim())
         uploaded.push({ name: cols[nameIdx], description: cols[descIdx] })
       }
+    } else if (fileName.endsWith('.xlsx')) {
+      const buffer = await file.arrayBuffer()
+      const workbook = XLSX.read(buffer, { type: 'array' })
+      const sheet = workbook.Sheets[workbook.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json<Record<string, string>>(sheet)
+      const nameKey = Object.keys(rows[0] || {}).find(k => k.toLowerCase() === 'name')
+      const descKey = Object.keys(rows[0] || {}).find(k => k.toLowerCase() === 'description')
+
+      if (!nameKey || !descKey) {
+        return Response.json({ error: 'Excel must have "name" and "description" columns' }, { status: 400 })
+      }
+
+      for (const row of rows) {
+        if (row[nameKey] && row[descKey]) {
+          uploaded.push({ name: row[nameKey], description: row[descKey] })
+        }
+      }
     } else {
-      return Response.json({ error: 'Unsupported file format. Use .csv or .json' }, { status: 400 })
+      return Response.json({ error: 'Unsupported file format. Use .csv, .xlsx or .json' }, { status: 400 })
     }
   } else {
     const body = await request.json()

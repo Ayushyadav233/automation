@@ -8,19 +8,43 @@ import { withRetry, isRetryableError } from './retry'
 import { AgentEvent, Category, Scene } from './types'
 import { sanitize, ensureDir, downloadImage, publicPath, urlPath } from './fs-utils'
 import path from 'path'
+import fs from 'fs/promises'
+
+
+function extractJson<T = any>(raw: string): T {
+  try {
+    return JSON.parse(raw.trim())
+  } catch { /* fall through */ }
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/)
+  if (fenceMatch) {
+    try {
+      return JSON.parse(fenceMatch[1].trim())
+    } catch { /* fall through */ }
+  }
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start !== -1 && end !== -1 && end > start) {
+    try {
+      return JSON.parse(raw.slice(start, end + 1))
+    } catch { /* fall through */ }
+  }
+  throw new Error('Could not extract JSON from response')
+}
 
 type EventCallback = (event: AgentEvent) => void
 
 const REASONING_MODEL = process.env.REASONING_MODEL || 'deepseek/deepseek-chat'
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'black-forest-labs/flux.2-klein-4b'
 const VIDEO_MODEL = process.env.VIDEO_MODEL || 'bytedance/seedance-1-5-pro'
-const OPENROUTER_BASE_URL = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
-const API_KEY = process.env.OPENROUTER_API_KEY || ''
+const HUGGINGFACE_API_BASE = process.env.HUGGINGFACE_API_BASE || ''
+const VIDEO_API_BASE_URL = process.env.HUGGINGFACE_VIDEO_API_BASE || process.env.HUGGINGFACE_API_BASE || ''
+const LLM_API_KEY = process.env.LLM_API_KEY || ''
+const LLM_API_BASE = process.env.LLM_API_BASE || 'https://openrouter.ai/api/v1'
 
 const llm = new ChatOpenAI({
   model: REASONING_MODEL,
-  configuration: { baseURL: OPENROUTER_BASE_URL },
-  apiKey: API_KEY,
+  configuration: { baseURL: LLM_API_BASE },
+  apiKey: LLM_API_KEY,
   temperature: 0.8,
   maxTokens: 4000,
 })
@@ -144,10 +168,9 @@ Return JSON exactly in this format:
   ]), { label: 'video.storyNode', baseDelay: 2000, maxDelay: 60000, maxRetries: 10 })
 
   const text = typeof resp.content === 'string' ? resp.content : JSON.stringify(resp.content)
-  const cleaned = text.replace(/```json?\s*/gi, '').replace(/```\s*$/g, '').trim()
   let parsed: { story: string; scenes: string[]; sceneRelationships?: boolean[]; sceneMusicPrompts?: string[]; sceneCharacters?: string[][] }
   try {
-    parsed = JSON.parse(cleaned)
+    parsed = extractJson(text)
   } catch {
     console.error(`[Video:Story] "${category.name}": failed to parse story, raw: ${text}`)
     emit(emitCb, 'error', 'reasoning', category, 'Failed to parse story', { raw: text })
@@ -266,7 +289,7 @@ async function imageGenNode(state: typeof VideoState.State) {
 
   for (let attempt = 1; attempt <= MAX_NETWORK_RETRIES; attempt++) {
     try {
-      const result = await generateImage({ model: IMAGE_MODEL, prompt: currentPrompt, imageUrl: prevImageUrl })
+      const result = await generateImage({ prompt: currentPrompt })
       originalUrl = result[0]?.url || ''
       if (!originalUrl) throw new Error('Image gen returned no URL')
       break
@@ -282,7 +305,7 @@ async function imageGenNode(state: typeof VideoState.State) {
           const is2DFallback = catLower2.includes('anime') || catLower2.includes('2d')
           currentPrompt = `Abstract artistic scene in the style of ${category.name}, cinematic lighting, high detail, no people${is2DFallback ? ', 2D animated style, cel shading, flat colors, hand-drawn illustration' : ''}`
           try {
-            const fallback = await generateImage({ model: IMAGE_MODEL, prompt: currentPrompt, imageUrl: prevImageUrl })
+            const fallback = await generateImage({ prompt: currentPrompt })
             originalUrl = fallback[0]?.url || ''
             if (originalUrl) break
           } catch { /* ignore fallback failure */ }
@@ -335,12 +358,26 @@ async function imageGenNode(state: typeof VideoState.State) {
   scene.sourceImages.push(originalUrl)
   scenes[currentSceneIdx].images.push(localUrl)
   console.log(`   └─ Saved: ${localUrl}`)
+
+  let imageBuffer: Buffer | undefined
+  let mimeType: string | undefined
+  try {
+    imageBuffer = await fs.readFile(savedPath)
+    const ext = path.extname(savedPath).toLowerCase()
+    const mimeMap: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
+    mimeType = mimeMap[ext] || 'image/jpeg'
+  } catch (fsErr) {
+    console.error(`[Video:Image] Failed to read image for buffer: ${fsErr}`)
+  }
+
   try {
     await saveImage({
       categoryId: category.id,
       categoryName: category.name,
-      url: originalUrl,
+      url: localUrl,
       prompt: currentPrompt,
+      imageBuffer,
+      mimeType,
     })
   } catch (dbErr) {
     console.error(`[Video:Image] Failed to save image to DB: ${dbErr}`)
@@ -402,9 +439,9 @@ async function clipGenNode(state: typeof VideoState.State) {
   }
 
   const { pollingUrl, videoUrl } = await withRetry(async () => {
-    const res = await fetch(`${OPENROUTER_BASE_URL}/videos`, {
+    const res = await fetch(`${VIDEO_API_BASE_URL}/videos`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${API_KEY}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${LLM_API_KEY}` },
       body: JSON.stringify(body),
     })
 
@@ -429,7 +466,7 @@ async function clipGenNode(state: typeof VideoState.State) {
     while (Date.now() - pollStart < pollTimeout) {
       await new Promise(r => setTimeout(r, 5000))
       try {
-        const pollRes = await fetch(pUrl, { headers: { Authorization: `Bearer ${API_KEY}` } })
+        const pollRes = await fetch(pUrl, { headers: { Authorization: `Bearer ${LLM_API_KEY}` } })
         if (!pollRes.ok) {
           const errText = await pollRes.text()
           lastError = `Poll error (${pollRes.status}): ${errText}`
@@ -659,7 +696,7 @@ export async function processVideoCategory(
       currentSceneIdx: 0, currentImageIdx: 0,
       clipUrls: [], audioUrls: [], finalVideoUrl: '', visualScriptDir: '',
       status: 'counting', error: '',
-    }, { recursionLimit: 100 })
+    }, { recursionLimit: 10000 })
 
     if (result.status === 'paused') {
       console.log(`[Video] ⏸️ "${category.name}" paused.`)

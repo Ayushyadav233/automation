@@ -3,8 +3,8 @@ import { withRetry } from './retry'
 import fs from 'fs/promises'
 import path from 'path'
 
-const BASE_URL = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
-const API_KEY = process.env.OPENROUTER_API_KEY || ''
+const BASE_URL = process.env.LLM_API_BASE || 'https://openrouter.ai/api/v1'
+const API_KEY = process.env.LLM_API_KEY || ''
 
 export async function generateMusic(prompt: string, durationSeconds: number): Promise<{ musicUrl: string }> {
   console.log(`[Lyria] Generating music with prompt: "${prompt}" for ${durationSeconds} seconds`)

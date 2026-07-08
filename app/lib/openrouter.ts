@@ -1,7 +1,8 @@
 import { withRetry } from './retry'
 
-const BASE_URL = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
-const API_KEY = process.env.OPENROUTER_API_KEY || ''
+const BASE_URL = process.env.HUGGINGFACE_API_BASE || ''
+const VIDEO_BASE_URL = process.env.HUGGINGFACE_VIDEO_API_BASE || process.env.HUGGINGFACE_API_BASE || ''
+const API_KEY = process.env.HUGGINGFACE_API_KEY || ''
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -17,7 +18,7 @@ interface ChatCompletionOptions {
 
 export async function chatCompletion(opts: ChatCompletionOptions) {
   return withRetry(async () => {
-    const res = await fetch(`${BASE_URL}/chat/completions`, {
+    const res = await fetch(`${BASE_URL}/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -33,7 +34,7 @@ export async function chatCompletion(opts: ChatCompletionOptions) {
 
     if (!res.ok) {
       const errBody = await res.text()
-      throw new Error(`OpenRouter API error (${res.status}): ${errBody}`)
+      throw new Error(`Chat API error (${res.status}): ${errBody}`)
     }
 
     const data = await res.json()
@@ -42,37 +43,23 @@ export async function chatCompletion(opts: ChatCompletionOptions) {
 }
 
 interface ImageGenerationOptions {
-  model: string
+  model?: string
   prompt: string
-  imageUrl?: string
+  width?: number
+  height?: number
+  steps?: number
 }
 
 export async function generateImage(opts: ImageGenerationOptions) {
   return withRetry(async () => {
-    let messages
-
-    if (opts.imageUrl) {
-      messages = [{
-        role: 'user',
-        content: [
-          { type: 'image_url', image_url: { url: opts.imageUrl } },
-          { type: 'text', text: opts.prompt },
-        ],
-      }]
-    } else {
-      messages = [{ role: 'user', content: opts.prompt }]
-    }
-
-    const res = await fetch(`${BASE_URL}/chat/completions`, {
+    const res = await fetch(`${BASE_URL}/generate`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${API_KEY}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: opts.model,
-        modalities: ['image'],
-        messages,
+        prompt: opts.prompt,
+        width: opts.width ?? 1024,
+        height: opts.height ?? 1024,
+        steps: opts.steps ?? 30,
       }),
     })
 
@@ -83,42 +70,23 @@ export async function generateImage(opts: ImageGenerationOptions) {
 
     const data = await res.json()
 
-    // OpenRouter may return error on 200 when provider fails
-    if (data.error) {
-      throw new Error(`Image generation provider error (${data.error.code || 500}): ${data.error.message || 'Unknown'}`)
+    if (!data.success) {
+      throw new Error(`Image generation failed: ${JSON.stringify(data)}`)
     }
 
-    const message = data.choices?.[0]?.message
-
-    // OpenRouter returns images in message.images array
-    const images = message?.images
-    if (images?.length) {
-      return images.map((img: { url?: string; image_url?: { url: string } }) => ({ url: img.url || img.image_url?.url }))
+    const imageUrl = data.image_url
+    if (!imageUrl) {
+      throw new Error(`No image_url in response. Response: ${JSON.stringify(data).slice(0, 500)}`)
     }
 
-    // fallback: content blocks
-    const content = message?.content
-    if (Array.isArray(content)) {
-      const block = content.find((c: { type: string }) => c.type === 'image_url')
-      if (block?.image_url?.url) return [{ url: block.image_url.url }]
-    }
-
-    if (typeof content === 'string' && content) {
-      if (content.startsWith('data:')) return [{ url: content }]
-      return [{ url: content }]
-    }
-
-    if (data.data?.[0]?.url) return [{ url: data.data[0].url }]
-
-    console.error('[generateImage] unexpected response:', JSON.stringify(data).slice(0, 1000))
-    throw new Error(`No image URL in response. Response keys: ${Object.keys(data).join(', ')}`)
+    return [{ url: imageUrl }]
   }, { label: 'generateImage', baseDelay: 3000, maxDelay: 90000, maxRetries: 10 })
 }
 
 export async function generateVideo(prompt: string) {
   return withRetry(async () => {
     const model = process.env.VIDEO_MODEL || 'bytedance/seedance-1.5-pro'
-    const res = await fetch(`${BASE_URL}/video/generations`, {
+    const res = await fetch(`${VIDEO_BASE_URL}/video/generations`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

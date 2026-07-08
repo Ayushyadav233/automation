@@ -41,7 +41,7 @@ export function VideoGallery({ videos, generating, onCancel, onStitch }: Props) 
   const paginatedVideos = composedVideos.slice((safePage - 1) * VIDEOS_PER_PAGE, safePage * VIDEOS_PER_PAGE)
 
   function proxyUrl(url: string): string {
-    if (url.startsWith('https://openrouter.ai/')) {
+    if (url.startsWith('http') && !url.startsWith('/')) {
       return `/api/proxy/video?url=${encodeURIComponent(url)}`
     }
     return url
@@ -250,7 +250,7 @@ export function VideoGallery({ videos, generating, onCancel, onStitch }: Props) 
 
             <div className="p-5 space-y-4" style={{ maxHeight: '70vh', overflowY: 'auto', scrollbarWidth: 'none' }}>
               {/* Composed Video Player (if available) */}
-              {selected.url && (selected.url.startsWith('/') || (selected.url.startsWith('http') && !selected.url.startsWith('https://openrouter.ai/'))) ? (
+              {selected.url ? (
                 <div className="space-y-1.5">
                   <span className="text-[10px] font-bold text-purple-400 uppercase tracking-wider block">Composed Video (With Audio)</span>
                   <div className="rounded-xl overflow-hidden border border-purple-900/40 shadow-lg shadow-purple-950/30">
